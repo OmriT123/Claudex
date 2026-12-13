@@ -2,6 +2,21 @@
 
 All notable changes to Claudex. Versions follow the plugin manifest.
 
+## 3.0.2 (2026-12-13) - default model is now GPT-6.3 Astra
+
+- Default Codex model is now **`gpt-6.3-astra`** (GPT-6.3 Astra, released by
+  OpenAI on 2026-12-11), replacing `gpt-6.2-astra`. It stays the only sanctioned
+  model; a per-call `model` override still works for deliberate one-offs.
+- **Update the Codex CLI first:** `npm i -g @openai/codex@latest`. With a ChatGPT
+  sign-in, GPT-6.3 Astra needs CLI 0.177.1 or later (OpenAI Help Center), so
+  `MIN_CODEX_VERSION` moves from 0.153.1 to 0.177.1. Observed live: 0.169.0 was
+  refused, 0.177.4 ran the model.
+- Your ChatGPT account also needs GPT-6.3 Astra access (Plus, Pro, Business,
+  Enterprise, Edu; OpenAI is rolling it out in stages).
+- New error mapping: "The model is not supported when using Codex with a ChatGPT
+  account" now gets the same diagnosis as "requires a newer version of Codex":
+  an upgrade hint below the floor, an account-access hint at or above it.
+
 ## 3.0.1 (2026-11-17) - default model is now GPT-6.2 Astra
 
 - Default Codex model is now **`gpt-6.2-astra`** (GPT-6.2 Astra, released by
