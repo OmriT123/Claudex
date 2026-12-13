@@ -2750,11 +2750,11 @@ class TestAstraAlignment:
     """Default model/effort, effort ladder, operating contract, CLI floor."""
 
     def test_default_model_is_astra(self):
-        assert DEFAULT_MODEL == "gpt-6.2-astra"
+        assert DEFAULT_MODEL == "gpt-6.3-astra"
 
     def test_min_codex_version_carries_astra_harness(self):
         import server as srv
-        assert srv._version_at_least(srv.MIN_CODEX_VERSION, "0.153.1")
+        assert srv._version_at_least(srv.MIN_CODEX_VERSION, "0.177.1")  # 6.3 + ChatGPT sign-in
 
     def test_effort_ladder_exposes_max_not_ultra(self):
         # "ultra" (auto delegation) is deliberately absent — unobservable/uncapped here.
@@ -2809,13 +2809,13 @@ class TestAstraAlignment:
     @pytest.mark.asyncio
     async def test_model_requires_newer_cli_is_actionable(self, tmp_path, monkeypatch):
         """Live-observed on codex-cli 0.149.0 (for gpt-6-astra; same shape for the
-        current default gpt-6.2-astra): the API rejects the default model with a
+        current default gpt-6.3-astra): the API rejects the default model with a
         400 'requires a newer version of Codex'. Must map to an upgrade hint,
         not the generic 'exited with code 1' nor the auth/rate-limit matchers."""
         import server as server_mod
-        stderr = (b'warning: Model metadata for `gpt-6.2-astra` not found.\n'
+        stderr = (b'warning: Model metadata for `gpt-6.3-astra` not found.\n'
                   b'ERROR: {"type":"error","status":400,"error":{"type":"invalid_request_error",'
-                  b'"message":"The \'gpt-6.2-astra\' model requires a newer version of Codex. '
+                  b'"message":"The \'gpt-6.3-astra\' model requires a newer version of Codex. '
                   b'Please upgrade to the latest app or CLI and try again."}}')
         async def fake_check(*, consume=False):
             server_mod._version_cache["installed"] = "0.149.0"  # the live-observed case
@@ -2824,7 +2824,7 @@ class TestAstraAlignment:
         monkeypatch.setitem(server_mod._version_cache, "installed", "")
         result = await self._run_failing_codex(stderr, tmp_path)
         assert result.startswith(ERROR_PREFIX)
-        assert "too old for model 'gpt-6.2-astra'" in result
+        assert "too old for model 'gpt-6.3-astra'" in result
         assert "installed: v0.149.0" in result
         assert f">= v{server_mod.MIN_CODEX_VERSION}" in result
         assert "not authenticated" not in result.lower()
@@ -2853,18 +2853,67 @@ class TestAstraAlignment:
         is wrong or the account lacks Astra access. The two diagnoses are exclusive —
         no 'too old' / 'Update to >= vX' text may appear here."""
         import server as server_mod
-        stderr = b'ERROR: {"message":"The \'gpt-6.2-astra\' model requires a newer version of Codex."}'
+        stderr = b'ERROR: {"message":"The \'gpt-6.3-astra\' model requires a newer version of Codex."}'
         async def fake_check(*, consume=False):
-            server_mod._version_cache["installed"] = "0.153.4"
+            server_mod._version_cache["installed"] = "0.177.4"
             return ""
         monkeypatch.setattr(server_mod, "_check_codex_version", fake_check)
         monkeypatch.setitem(server_mod._version_cache, "installed", "")
         result = await self._run_failing_codex(stderr, tmp_path)
         assert result.startswith(ERROR_PREFIX)
-        assert "(v0.153.4) already meets the pinned floor" in result
-        assert "GPT-6.2 Astra access" in result
+        assert "(v0.177.4) already meets the pinned floor" in result
+        assert "GPT-6.3 Astra access" in result
         assert "too old" not in result
         assert f">= v{server_mod.MIN_CODEX_VERSION}" not in result
+
+    @pytest.mark.asyncio
+    async def test_chatgpt_unsupported_model_maps_to_floor_or_access(self, tmp_path, monkeypatch):
+        """Live-observed on codex-cli 0.169.0 (2026-12-12, ChatGPT sign-in): gpt-6.3-astra
+        is refused with 'not supported when using Codex with a ChatGPT account', not the
+        'requires a newer version' 400. Below the floor it is the upgrade hint; at or
+        above it, the access diagnosis. Never the generic 'exited with code 1'."""
+        import server as server_mod
+        stderr = (b'warning: Model metadata for `gpt-6.3-astra` not found. Defaulting to '
+                  b'fallback metadata; this can degrade performance and cause issues.\n'
+                  b"ERROR: The 'gpt-6.3-astra' model is not supported when using Codex "
+                  b'with a ChatGPT account.')
+        for seeded, too_old in (("0.169.0", True), ("0.177.4", False)):
+            async def fake_check(*, consume=False, _v=seeded):
+                server_mod._version_cache["installed"] = _v
+                return ""
+            monkeypatch.setattr(server_mod, "_check_codex_version", fake_check)
+            monkeypatch.setitem(server_mod._version_cache, "installed", "")
+            result = await self._run_failing_codex(stderr, tmp_path)
+            assert result.startswith(ERROR_PREFIX)
+            assert "exited with code" not in result
+            assert "not signed in" not in result.lower()
+            if too_old:
+                assert "too old for model 'gpt-6.3-astra'" in result
+                assert "installed: v0.169.0" in result
+                assert f">= v{server_mod.MIN_CODEX_VERSION}" in result
+            else:
+                assert "as not supported for a ChatGPT sign-in" in result
+                assert "(v0.177.4) already meets the pinned floor" in result
+                assert "GPT-6.3 Astra access" in result
+                assert "too old" not in result
+
+    @pytest.mark.asyncio
+    async def test_quoted_chatgpt_refusal_in_prompt_does_not_mask_real_error(self, tmp_path, monkeypatch):
+        """codex echoes the prompt to stderr. A prompt that quotes the refusal (e.g.
+        reviewing this very file) followed by a different failure must get that
+        failure's message, not the model diagnosis."""
+        import server as server_mod
+        async def fake_check(*, consume=False):
+            server_mod._version_cache["installed"] = "0.177.4"
+            return ""
+        monkeypatch.setattr(server_mod, "_check_codex_version", fake_check)
+        stderr = (b"user\nReview this handler.\n"
+                  b"ERROR: The 'gpt-6.3-astra' model is not supported when using Codex "
+                  b"with a ChatGPT account.\n"
+                  b"ERROR: exceeded rate limit (429)")
+        result = await self._run_failing_codex(stderr, tmp_path)
+        assert "rate limit reached" in result
+        assert "rejected model" not in result and "too old" not in result
 
     @pytest.mark.asyncio
     async def test_newer_cli_error_resolves_version_on_cold_cache(self, tmp_path, monkeypatch):
@@ -2876,10 +2925,10 @@ class TestAstraAlignment:
         calls = []
         async def fake_check(*, consume=False):
             calls.append(consume)
-            server_mod._version_cache["installed"] = "0.153.4"
+            server_mod._version_cache["installed"] = "0.177.4"
             return ""
         monkeypatch.setattr(server_mod, "_check_codex_version", fake_check)
-        stderr = b'ERROR: {"message":"The \'gpt-6.2-astra\' model requires a newer version of Codex."}'
+        stderr = b'ERROR: {"message":"The \'gpt-6.3-astra\' model requires a newer version of Codex."}'
         result = await self._run_failing_codex(stderr, tmp_path)
         assert calls == [False]  # resolved in-path, without consuming the one-shot warning
         assert "already meets the pinned floor" in result
@@ -2890,7 +2939,7 @@ class TestAstraAlignment:
         """Version probe failed/in backoff (installed == "") or unparseable (pre-release):
         the message must not claim 'too old' — it has no evidence either way."""
         import server as server_mod
-        stderr = b'ERROR: {"message":"The \'gpt-6.2-astra\' model requires a newer version of Codex."}'
+        stderr = b'ERROR: {"message":"The \'gpt-6.3-astra\' model requires a newer version of Codex."}'
         for seeded, shown in (("", "unknown"), ("0.154.0-beta.1", "'0.154.0-beta.1'")):
             async def fake_check(*, consume=False, _v=seeded):
                 server_mod._version_cache["installed"] = _v

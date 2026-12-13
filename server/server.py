@@ -63,15 +63,17 @@ from pydantic import BaseModel, Field, ConfigDict
 # Constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_MODEL = "gpt-6.2-astra"  # GPT-6.2 Astra (v3.0.1; was gpt-6-astra since v2.1); per-call `model` override stays
-SERVER_VERSION = "3.0.1"  # kept equal to plugin.json + desktop-extension/manifest.json (tested)
+DEFAULT_MODEL = "gpt-6.3-astra"  # GPT-6.3 Astra (v3.0.2; 6.2 in v3.0.1, gpt-6-astra since v2.1); per-call `model` override stays
+SERVER_VERSION = "3.0.2"  # kept equal to plugin.json + desktop-extension/manifest.json (tested)
 DEFAULT_REASONING_EFFORT = "high"  # on every tool; Astra's own default is "medium"
 EXEC_TIMEOUT_SECONDS = 1200  # 20 min max per Codex call
-# Floor for the default model: older CLIs are rejected by the API (HTTP 400
-# "requires a newer version of Codex"). Established live for gpt-6-astra;
-# gpt-6.2-astra verified live on 0.169.0 (2026-11-17); no lower 6.2 floor established. Provenance + caveats:
+# Floor for the default model. gpt-6.3-astra with a ChatGPT sign-in needs CLI
+# >= 0.177.1 (OpenAI Help Center); live: 0.169.0 rejected it on 2026-12-12 ("not
+# supported when using Codex with a ChatGPT account"), 0.177.4 ran it on
+# 2026-12-13. Earlier floors: 0.153.1 for gpt-6-astra (API 400 "requires a newer
+# version of Codex" below it). Provenance + caveats:
 # docs/context/system_explanation.md → Config + env.
-MIN_CODEX_VERSION = "0.153.1"
+MIN_CODEX_VERSION = "0.177.1"
 CODEX_INSTALL_CMD = "npm i -g @openai/codex@latest"
 
 DEFAULT_REASONING_SUMMARY = "detailed"
@@ -150,7 +152,7 @@ _SEVERITY_ORDER = {"critical": 0, "warning": 1, "suggestion": 2, "positive": 3}
 # Codebase-first preambles
 # ---------------------------------------------------------------------------
 
-# Operating contract shared by both preambles. Tuned for GPT-6 Astra (carried to GPT-6.2 Astra) per
+# Operating contract shared by both preambles. Tuned for GPT-6 Astra (carried to GPT-6.2 and 6.3 Astra) per
 # OpenAI's model guidance: Astra asks clarifying questions more readily than
 # its predecessors (this run is non-interactive — nobody can answer), follows
 # instructions more literally (so precedence must be explicit — repository
@@ -2795,7 +2797,8 @@ async def _check_codex_version(*, consume: bool = False) -> str:
                     if inst_parts and inst_parts < _parse_version(MIN_CODEX_VERSION):
                         _version_cache["warning"] = (
                             f"\u26a0 Codex CLI v{installed_ver} is older than the "
-                            f"supported minimum (v{MIN_CODEX_VERSION}).\n"
+                            f"supported minimum (v{MIN_CODEX_VERSION}) for the default "
+                            f"model with a ChatGPT sign-in.\n"
                             f"  Update: {CODEX_INSTALL_CMD}\n"
                         )
 
@@ -3022,7 +3025,7 @@ async def _run_codex_once(
         "-c", "skills.include_instructions=false",
         "-c", "skills.bundled.enabled=false",
         # --- Single agent (v2.1): multi-agent delegation is default-ON on CLI
-        # >= 0.153 and the catalog marked gpt-6-astra `multi_agent_version: v2` (6.2: same, per the 0.169.0 catalog).
+        # >= 0.153 and the catalog marked gpt-6-astra `multi_agent_version: v2` (6.2: same, per the 0.169.0 catalog; 6.3: not re-checked).
         # Verified on 0.153.4 via `codex debug prompt-input`: `agents.enabled=false`
         # alone removes the <multi_agent_role>/<multi_agent_mode> blocks; the
         # feature flag alone does NOT (metadata wins). Config-key form throughout
@@ -3151,8 +3154,22 @@ async def _run_codex_once(
 
     if proc.returncode != 0:
         err_msg = stderr[-STDERR_TAIL_BYTES:].decode(errors="replace").strip()
-        if "requires a newer version of codex" in err_msg.lower():
-            # Astra-era API 400: the CLI is too old for the requested model — OR
+        err_low = err_msg.lower()
+        needs_newer = "requires a newer version of codex" in err_low
+        # GPT-6.3 Astra era (live on 0.169.0, 2026-12-12): with a ChatGPT sign-in, a
+        # CLI below the model's floor or an account the staged rollout has not
+        # reached gets this text instead. Same two causes, same diagnosis. Matched
+        # only on the final stderr line: codex echoes the prompt to stderr, so a
+        # prompt that merely quotes the refusal must not mask a different failure.
+        last_line = next((ln for ln in reversed(err_low.splitlines()) if ln.strip()), "")
+        chatgpt_unsupported = (
+            last_line.startswith("error:")
+            and "not supported when using codex with a chatgpt account" in last_line
+        )
+        if needs_newer or chatgpt_unsupported:
+            how = ("as needing a newer Codex" if needs_newer
+                   else "as not supported for a ChatGPT sign-in")
+            # Astra-era rejection: the CLI is too old for the requested model — OR
             # the account lacks access. Resolve the installed version here (cached;
             # _run_codex only checks it after this runner returns, so on a first
             # call the cache is still cold) — the two diagnoses must be exclusive.
@@ -3169,8 +3186,8 @@ async def _run_codex_once(
                     else "unknown"
                 )
                 return (
-                    f"{ERROR_PREFIX}The API rejected model '{model}' as needing a newer "
-                    f"Codex; the installed CLI version could not be determined "
+                    f"{ERROR_PREFIX}The API rejected model '{model}' {how}; "
+                    f"the installed CLI version could not be determined "
                     f"({shown}). Either update:\n  {CODEX_INSTALL_CMD}\nor check that "
                     "your ChatGPT account has access to that model."
                 )
@@ -3178,16 +3195,17 @@ async def _run_codex_once(
                 # No floor is established for an override model: report the
                 # rejection without asserting the CLI is old.
                 return (
-                    f"{ERROR_PREFIX}The API rejected model '{model}' as needing a newer "
-                    f"Codex (installed CLI: v{installed}). Update to the latest CLI:\n"
+                    f"{ERROR_PREFIX}The API rejected model '{model}' {how} "
+                    f"(installed CLI: v{installed}). Update to the latest CLI:\n"
                     f"  {CODEX_INSTALL_CMD}\nor check that your account has access to that model."
                 )
             if _version_at_least(installed, MIN_CODEX_VERSION):
                 return (
-                    f"{ERROR_PREFIX}The API rejected model '{model}' as needing a newer "
-                    f"Codex, but the installed CLI (v{installed}) already meets the pinned "
+                    f"{ERROR_PREFIX}The API rejected model '{model}' {how}, "
+                    f"but the installed CLI (v{installed}) already meets the pinned "
                     f"floor (v{MIN_CODEX_VERSION}). Check that your ChatGPT account has "
-                    f"GPT-6.2 Astra access, or install the latest CLI:\n  {CODEX_INSTALL_CMD}"
+                    f"GPT-6.3 Astra access (OpenAI rolls it out in stages), or install "
+                    f"the latest CLI:\n  {CODEX_INSTALL_CMD}"
                 )
             # Default model, parseable version below the floor: the one case where
             # "too old" is actually established.
