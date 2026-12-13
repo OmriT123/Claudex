@@ -2797,7 +2797,8 @@ async def _check_codex_version(*, consume: bool = False) -> str:
                     if inst_parts and inst_parts < _parse_version(MIN_CODEX_VERSION):
                         _version_cache["warning"] = (
                             f"\u26a0 Codex CLI v{installed_ver} is older than the "
-                            f"supported minimum (v{MIN_CODEX_VERSION}).\n"
+                            f"supported minimum (v{MIN_CODEX_VERSION}) for the default "
+                            f"model with a ChatGPT sign-in.\n"
                             f"  Update: {CODEX_INSTALL_CMD}\n"
                         )
 
@@ -3157,8 +3158,14 @@ async def _run_codex_once(
         needs_newer = "requires a newer version of codex" in err_low
         # GPT-6.3 Astra era (live on 0.169.0, 2026-12-12): with a ChatGPT sign-in, a
         # CLI below the model's floor or an account the staged rollout has not
-        # reached gets this text instead. Same two causes, same diagnosis.
-        chatgpt_unsupported = "not supported when using codex with a chatgpt account" in err_low
+        # reached gets this text instead. Same two causes, same diagnosis. Matched
+        # only on the final stderr line: codex echoes the prompt to stderr, so a
+        # prompt that merely quotes the refusal must not mask a different failure.
+        last_line = next((ln for ln in reversed(err_low.splitlines()) if ln.strip()), "")
+        chatgpt_unsupported = (
+            last_line.startswith("error:")
+            and "not supported when using codex with a chatgpt account" in last_line
+        )
         if needs_newer or chatgpt_unsupported:
             how = ("as needing a newer Codex" if needs_newer
                    else "as not supported for a ChatGPT sign-in")

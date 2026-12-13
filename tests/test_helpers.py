@@ -2898,6 +2898,24 @@ class TestAstraAlignment:
                 assert "too old" not in result
 
     @pytest.mark.asyncio
+    async def test_quoted_chatgpt_refusal_in_prompt_does_not_mask_real_error(self, tmp_path, monkeypatch):
+        """codex echoes the prompt to stderr. A prompt that quotes the refusal (e.g.
+        reviewing this very file) followed by a different failure must get that
+        failure's message, not the model diagnosis."""
+        import server as server_mod
+        async def fake_check(*, consume=False):
+            server_mod._version_cache["installed"] = "0.177.4"
+            return ""
+        monkeypatch.setattr(server_mod, "_check_codex_version", fake_check)
+        stderr = (b"user\nReview this handler.\n"
+                  b"ERROR: The 'gpt-6.3-astra' model is not supported when using Codex "
+                  b"with a ChatGPT account.\n"
+                  b"ERROR: exceeded rate limit (429)")
+        result = await self._run_failing_codex(stderr, tmp_path)
+        assert "rate limit reached" in result
+        assert "rejected model" not in result and "too old" not in result
+
+    @pytest.mark.asyncio
     async def test_newer_cli_error_resolves_version_on_cold_cache(self, tmp_path, monkeypatch):
         """First model call of the process: the version cache is cold because
         _run_codex checks it only AFTER the runner returns. The matcher must resolve
